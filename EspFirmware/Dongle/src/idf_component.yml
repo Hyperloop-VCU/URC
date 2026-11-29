@@ -1,6 +1,10 @@
 dependencies:
   idf: ">=5.0"
   espressif/esp_tinyusb: "^1.7.0"
-  espp/rtps: "^1.4.8"
+  espp/rtps:
+    git: https://github.com/Ayaan496/espp.git
+    path: components/rtps
+    version: unicast-discovery
+    #override_path: "../../../../espp/components/rtps"
 
   

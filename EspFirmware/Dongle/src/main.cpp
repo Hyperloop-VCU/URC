@@ -50,7 +50,6 @@ static void wifi_init(void)
     ESP_ERROR_CHECK( esp_wifi_set_channel(CONFIG_ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE));
 }
 
-
 static esp_err_t espnow_init(void)
 {
     s_recv_queue = xQueueCreate(ESPNOW_QUEUE_SIZE, sizeof(espnow_recv_event_t));
@@ -63,7 +62,6 @@ static esp_err_t espnow_init(void)
     return ESP_FAIL;
     
 }
-
 
 static void espnow_recv_task(void *arg){
     espnow_recv_event_t evt;
@@ -118,6 +116,7 @@ static void espnow_recv_task(void *arg){
         }
     }
 }
+
 
 static void espnow_recv_cb(const esp_now_recv_info_t *recv_info, const uint8_t *data, int len)
 {
@@ -180,7 +179,7 @@ static esp_err_t usb_netif_init(void){
     static const esp_netif_ip_info_t s_usb_ip_info = {
     .ip      = { .addr = ESP_IP4TOADDR(192, 168, 7, 1) },
     .netmask = { .addr = ESP_IP4TOADDR(255, 255, 255, 0) },
-    .gw      = { .addr = ESP_IP4TOADDR(192, 168, 7, 1) },
+    .gw      = { .addr = ESP_IP4TOADDR(192, 168, 7, 2) }, //The gateway is the robot itself
     };
 
     esp_netif_inherent_config_t base = {};
