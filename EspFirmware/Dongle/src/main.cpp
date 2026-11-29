@@ -12,6 +12,8 @@
 #include "dongle.h"
 #include "esp_mac.h"
 #include <string.h>
+#include <stdlib.h>
+
 
 static const char *TAG = "dongle";
 static QueueHandle_t s_recv_queue = NULL;
@@ -25,7 +27,8 @@ static void espnow_recv_cb(const esp_now_recv_info_t *recv_info, const uint8_t *
 static esp_err_t tiny_setup(void);
 static esp_err_t usb_net_recv_cb(void *buffer, uint16_t len, void *ctx);
 static esp_err_t usb_netif_init(void);
-
+static void usb_free_rx(void *h, void* buffer);
+static esp_err_t usb_net_transmit(void *h, void *buffer, size_t len);
 
 
 //ESP NOW SIDE
@@ -148,23 +151,18 @@ static esp_err_t tiny_setup(void){
 
 
 static esp_err_t usb_net_recv_cb(void *buffer, uint16_t len, void *ctx){
-    ESP_LOGI(TAG, "USB rx %u bytes", len);
-    return ESP_OK;
 
-
-    /*
-    
     if (s_usb_netif == NULL) {
-        return ESP_OK;                    // netif not created yet - drop the frame
+        return ESP_OK;                   
     }
 
     void *copy = malloc(len);
     if (copy == NULL) {
-        return ESP_ERR_NO_MEM;            // out of memory - drop the frame
+        return ESP_ERR_NO_MEM;            
     }
     memcpy(copy, buffer, len);
 
-    return esp_netif_receive(s_usb_netif, copy, len, NULL);*/
+    return esp_netif_receive(s_usb_netif, copy, len, NULL);
 }
 
 //RTPS
@@ -192,7 +190,30 @@ static esp_err_t usb_netif_init(void){
     esp_netif_driver_ifconfig_t driver = {};
     driver.handle = (void *)1;
     driver.transmit = usb_net_transmit;
+    driver.driver_free_rx_buffer = usb_free_rx;
 
+    esp_netif_config_t cfg_setup = {};
+    cfg_setup.base = &base;
+    cfg_setup.driver = &driver;
+    cfg_setup.stack = ESP_NETIF_NETSTACK_DEFAULT_ETH;
+
+    s_usb_netif = esp_netif_new(&cfg_setup);
+    if(s_usb_netif == NULL){
+        return ESP_FAIL;
+    }
+
+    esp_netif_action_start(s_usb_netif,NULL, 0, NULL);
+
+    return ESP_OK;
+}
+
+static esp_err_t usb_net_transmit(void *h, void *buffer, size_t len){
+
+    return tinyusb_net_send_sync(buffer, len, NULL, pdMS_TO_TICKS(100)); 
+}
+
+static void usb_free_rx(void *h, void* buffer){
+    free(buffer);
 }
 
 //Main
@@ -211,4 +232,5 @@ extern "C" void app_main(void) {
     ESP_LOGI(TAG, "Dongle MAC: " MACSTR, MAC2STR(mac));
     ESP_ERROR_CHECK(espnow_init());
     ESP_ERROR_CHECK(tiny_setup());
+    ESP_ERROR_CHECK(usb_netif_init()); 
 }

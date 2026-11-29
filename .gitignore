@@ -9,3 +9,11 @@ managed_components/
 **/.vscode/c_cpp_properties.json
 **/.vscode/launch.json
 **/.vscode/ipch/
+
+# colcon (ROS 2) build output
+build/
+install/
+log/
+
+# VS Code apt signing key (from installing VS Code, not part of the project)
+packages.microsoft.gpg
