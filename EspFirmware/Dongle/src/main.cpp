@@ -13,12 +13,16 @@
 #include "esp_mac.h"
 #include <string.h>
 #include <stdlib.h>
-
+#include "rtps_pubsub.hpp"
+#include <string>
 
 static const char *TAG = "dongle";
 static QueueHandle_t s_recv_queue = NULL;
 static esp_netif_t *s_usb_netif = NULL;
 
+struct StringMsg {
+    std::string data;
+};
 
 static void wifi_init(void);
 static esp_err_t espnow_init(void);
@@ -29,6 +33,8 @@ static esp_err_t usb_net_recv_cb(void *buffer, uint16_t len, void *ctx);
 static esp_err_t usb_netif_init(void);
 static void usb_free_rx(void *h, void* buffer);
 static esp_err_t usb_net_transmit(void *h, void *buffer, size_t len);
+static esp_err_t rtps_init(void);
+static void rtps_task(void *arg);
 
 
 //ESP NOW SIDE
@@ -51,8 +57,11 @@ static esp_err_t espnow_init(void)
     if(s_recv_queue == NULL){return ESP_FAIL;};
     ESP_ERROR_CHECK( esp_now_init() );
     ESP_ERROR_CHECK( esp_now_register_recv_cb(espnow_recv_cb) );
-    xTaskCreate(espnow_recv_task, "espnow_recv_task", 4096, NULL, 4, NULL);
-    return ESP_OK;
+    if(xTaskCreate(espnow_recv_task, "espnow_recv_task", 4096, NULL, 4, NULL) == pdPASS){
+        return ESP_OK;
+    }
+    return ESP_FAIL;
+    
 }
 
 
@@ -165,9 +174,6 @@ static esp_err_t usb_net_recv_cb(void *buffer, uint16_t len, void *ctx){
     return esp_netif_receive(s_usb_netif, copy, len, NULL);
 }
 
-//RTPS
-
-
 //DHCP
 
 static esp_err_t usb_netif_init(void){
@@ -218,6 +224,63 @@ static void usb_free_rx(void *h, void* buffer){
     free(buffer);
 }
 
+
+//RTPS
+
+static esp_err_t rtps_init(void){
+    if(xTaskCreate(rtps_task, "rtps_task", 8192, NULL, 4, NULL) == pdPASS){
+        return ESP_OK;
+    }
+    return ESP_FAIL;
+}
+
+static void rtps_task(void *arg){
+    esp_netif_ip_info_t ip_info;
+    esp_netif_get_ip_info(s_usb_netif, &ip_info);
+    
+    char ip_str[16];
+    snprintf(ip_str, sizeof(ip_str), IPSTR, IP2STR(&ip_info.ip));
+    
+    char ip_net_str[16];
+    snprintf(ip_net_str, sizeof(ip_net_str), IPSTR, IP2STR(&ip_info.netmask));
+
+    espp::RtpsParticipant::Config cfg = {};
+    cfg.interface_address = ip_str;
+    cfg.interface_netmask = ip_net_str;
+
+    espp::Publisher<StringMsg>::Config pub_cfg = {};
+    pub_cfg.topic = "rt/dongle/hello";
+    pub_cfg.type_name = "std_msgs::msg::dds_::String_";
+    
+    espp::RtpsParticipant participant(cfg);
+    if(participant.start() == false){
+        ESP_LOGE(TAG, "Rtps participant failed to start");
+        vTaskDelete(NULL);
+    }
+
+    espp::Publisher<StringMsg> publisher(participant, pub_cfg);
+    if(publisher.is_valid() == false){
+        ESP_LOGE(TAG, "Invalid Publisher");
+        vTaskDelete(NULL);
+    }
+
+    StringMsg msg; 
+    int counter = 0;
+    msg.data = "67 Skibidi Toilet Fortnite Pirate token";
+
+    for(;;){
+       // msg.data = std::to_string(counter++);
+        publisher.publish(msg);
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+}
+
+
+
+
+
+
+
 //Main
 extern "C" void app_main(void) {
     ESP_LOGI(TAG, "Dongle starting");
@@ -235,4 +298,5 @@ extern "C" void app_main(void) {
     ESP_ERROR_CHECK(espnow_init());
     ESP_ERROR_CHECK(tiny_setup());
     ESP_ERROR_CHECK(usb_netif_init()); 
+    ESP_ERROR_CHECK(rtps_init());
 }
