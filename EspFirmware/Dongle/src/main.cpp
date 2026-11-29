@@ -201,8 +201,10 @@ static esp_err_t usb_netif_init(void){
     if(s_usb_netif == NULL){
         return ESP_FAIL;
     }
-
+    uint8_t offer = 0;
+    ESP_ERROR_CHECK(esp_netif_dhcps_option(s_usb_netif, ESP_NETIF_OP_SET, ESP_NETIF_ROUTER_SOLICITATION_ADDRESS, &offer, sizeof(offer)));
     esp_netif_action_start(s_usb_netif,NULL, 0, NULL);
+
 
     return ESP_OK;
 }
