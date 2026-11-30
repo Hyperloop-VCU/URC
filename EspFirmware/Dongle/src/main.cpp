@@ -15,6 +15,8 @@
 #include <stdlib.h>
 #include "rtps_pubsub.hpp"
 #include <string>
+#include <vector>
+#include "cdr_writer.h"
 
 static const char *TAG = "dongle";
 static QueueHandle_t s_recv_queue = NULL;
@@ -35,7 +37,7 @@ static void usb_free_rx(void *h, void* buffer);
 static esp_err_t usb_net_transmit(void *h, void *buffer, size_t len);
 static esp_err_t rtps_init(void);
 static void rtps_task(void *arg);
-
+//static std::vector<uint8_t> build_string_cdr(const std::string &text);
 
 //ESP NOW SIDE
 static void wifi_init(void)
@@ -247,37 +249,59 @@ static void rtps_task(void *arg){
     cfg.interface_address = ip_str;
     cfg.interface_netmask = ip_net_str;
 
-    espp::Publisher<StringMsg>::Config pub_cfg = {};
+    espp::RtpsParticipant::WriterConfig pub_cfg = {};
     pub_cfg.topic = "rt/dongle/hello";
     pub_cfg.type_name = "std_msgs::msg::dds_::String_";
     
     espp::RtpsParticipant participant(cfg);
+
     if(participant.start() == false){
         ESP_LOGE(TAG, "Rtps participant failed to start");
         vTaskDelete(NULL);
     }
 
-    espp::Publisher<StringMsg> publisher(participant, pub_cfg);
-    if(publisher.is_valid() == false){
-        ESP_LOGE(TAG, "Invalid Publisher");
+    if(participant.add_writer(pub_cfg) == false){
+        ESP_LOGE(TAG, "Failed to add Writer");
         vTaskDelete(NULL);
     }
 
-    StringMsg msg; 
-    int counter = 0;
-    msg.data = "67 Skibidi Toilet Fortnite Pirate token";
+    std::string text = "67 Skibidi Toilet Fortnite Pirate token";
 
     for(;;){
-       // msg.data = std::to_string(counter++);
-        publisher.publish(msg);
+
+        CdrWriter writer;
+        writer.write_string(text);
+        
+        participant.publish("rt/dongle/hello",writer.bytes());
         vTaskDelay(pdMS_TO_TICKS(500));
     }
 }
 
+/*
+static std::vector<uint8_t> build_string_cdr(const std::string &text){
+    std::vector<uint8_t> bytes;
+    //Little endian formatting
+    bytes.push_back(0x00);
+    bytes.push_back(0x01);
+    bytes.push_back(0x00);
+    bytes.push_back(0x00);
+
+    //Length
+    uint32_t len = text.size() + 1;
+    bytes.push_back(len & 0xFF);
+    bytes.push_back((len >> 8) & 0xFF);
+    bytes.push_back((len >> 16) & 0xFF);
+    bytes.push_back((len >> 24) & 0xFF);
 
 
+    //content
+    bytes.insert(bytes.end(), text.begin(), text.end());
+    bytes.push_back(0x00); //Null terminator
 
+    return bytes;
+}
 
+*/
 
 
 //Main
