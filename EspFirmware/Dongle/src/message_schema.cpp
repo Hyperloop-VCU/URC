@@ -13,8 +13,23 @@ static const MessageDef twist_def = {
         {"angular.z", FieldType::Float64},
     },
 };
+static const MessageDef twist_stamped_def = {
+    "geometry_msgs/msg/TwistStamped",
+    {
+        {"header.stamp.sec",     FieldType::Int32},
+        {"header.stamp.nanosec", FieldType::UInt32},
+        {"header.frame_id",      FieldType::String},
+        {"twist.linear.x",       FieldType::Float64},
+        {"twist.linear.y",       FieldType::Float64},
+        {"twist.linear.z",       FieldType::Float64},
+        {"twist.angular.x",      FieldType::Float64},
+        {"twist.angular.y",      FieldType::Float64},
+        {"twist.angular.z",      FieldType::Float64},
+    },
+};
 static const MessageDef *const k_message_defs[] = {
     &twist_def,
+    &twist_stamped_def,
 };
 
 std::string dds_type_name(const std::string &ros_name){
@@ -66,8 +81,7 @@ CdrWriter serialize(const MessageDef &def, const std::vector<double> &values){
             case FieldType::UInt8:   writer.write<uint8_t>(values[i]);      break;
             case FieldType::Bool:    writer.write<bool>(values[i] != 0.0);  break;
             case FieldType::String:
-                ESP_LOGW(TAG, "String fields not supported yet, skipping '%s'",
-                         field.name.c_str());
+                writer.write_string("");   // string values not supported yet: always empty
                 break;
         }
     }

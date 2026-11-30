@@ -22,20 +22,20 @@
 #include "esp_check.h"
 #include "cJSON.h"
 #include "profile.h"
+#include "esp_http_server.h"
+#include <errno.h>
+#include <sys/stat.h>
 
 static const char *TAG = "dongle";
 static QueueHandle_t s_recv_queue = NULL;
 static esp_netif_t *s_usb_netif = NULL;
+static TaskHandle_t s_rtps_task = NULL;
 
-struct StringMsg {
-    std::string data;
-};
-
-
+//default turtlesim profile
 extern const char turtle_json_start[] asm("_binary_turtle_json_start");
 extern const char turtle_json_end[]   asm("_binary_turtle_json_end");
 
-
+//functions/tasks
 static void wifi_init(void);
 static esp_err_t espnow_init(void);
 static void espnow_recv_task(void *arg);
@@ -49,6 +49,16 @@ static esp_err_t rtps_init(void);
 static void rtps_task(void *arg);
 static esp_err_t storage_init(void);
 static std::string load_profile_text(void);
+static esp_err_t http_server_init(void);
+static esp_err_t profile_post_handler(httpd_req_t *req);
+static bool read_request_body(httpd_req_t * req, std::string &out, size_t max_len);
+static bool save_file_atomic(const std::string &path, const std::string &text);
+static bool read_file(const std::string &path, std::string &out);
+static bool read_active_name(std::string &name);
+static bool write_active_name(const std::string &name);
+static esp_err_t activate_profile(const std::string &name);
+static bool read_profile_text(const std::string &name, std::string &text);
+
 
 //ESP NOW SIDE
 static void wifi_init(void)
@@ -240,7 +250,7 @@ static void usb_free_rx(void *h, void* buffer){
 //RTPS
 
 static esp_err_t rtps_init(void){
-    if(xTaskCreate(rtps_task, "rtps_task", 8192, NULL, 4, NULL) == pdPASS){
+    if(xTaskCreate(rtps_task, "rtps_task", 8192, NULL, 4, &s_rtps_task) == pdPASS){
         return ESP_OK;
     }
     return ESP_FAIL;
@@ -249,21 +259,12 @@ static esp_err_t rtps_init(void){
 static void rtps_task(void *arg){
     esp_netif_ip_info_t ip_info;
     esp_netif_get_ip_info(s_usb_netif, &ip_info);
-    
+
     char ip_str[16];
     snprintf(ip_str, sizeof(ip_str), IPSTR, IP2STR(&ip_info.ip));
-    
+
     char ip_net_str[16];
     snprintf(ip_net_str, sizeof(ip_net_str), IPSTR, IP2STR(&ip_info.netmask));
-
-    std::string profile_text = load_profile_text();
-    Profile profile;
-    if(!parse_profile(profile_text, profile)) {
-        ESP_LOGE(TAG, "Profile rejected");
-        vTaskDelete(NULL);
-    }
-    ESP_LOGI(TAG, "Profile '%s' loaded with %u outputs",
-    profile.robot.c_str(), (unsigned)profile.outputs.size());
 
     espp::RtpsParticipant::Config cfg = {};
     cfg.interface_address = ip_str;
@@ -276,35 +277,74 @@ static void rtps_task(void *arg){
         vTaskDelete(NULL);
     }
 
-    for(const ProfileOutput &output : profile.outputs){
-        espp::RtpsParticipant::WriterConfig wcfg = {};
-        wcfg.topic = output.topic;
-        wcfg.type_name = dds_type_name(output.type->ros_name);
-        wcfg.reliability = output.reliability;
-    
-
-        if(participant.add_writer(wcfg) == false) {
-            ESP_LOGE(TAG, "Failed to add writer for %s", output.topic.c_str());
-            vTaskDelete(NULL);
-        }
-    }
-
-    std::vector<TickType_t> next_due(profile.outputs.size(), xTaskGetTickCount());
+    //outer task loop: one pass per active profile
     for(;;){
-        TickType_t now = xTaskGetTickCount();
-        for(size_t i = 0; i < profile.outputs.size(); i++) {
-            const ProfileOutput &output = profile.outputs[i];
-            if(now >= next_due[i]) {
-                CdrWriter msg = serialize(*output.type, output.values);
-                participant.publish(output.topic, msg.bytes());
-                next_due[i] = now + pdMS_TO_TICKS(1000.0 / output.rate_hz);
+        std::string profile_text = load_profile_text();
+        Profile profile;
+        if(!parse_profile(profile_text, profile)) {
+            ESP_LOGW(TAG, "Active profile is invalid, using built-in turtlesim");
+            std::string builtin(turtle_json_start, turtle_json_end - turtle_json_start - 1);
+            profile = Profile();
+            if(!parse_profile(builtin, profile)) {
+                ESP_LOGE(TAG, "Built-in profile is invalid");
+                vTaskDelete(NULL);
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(10));
+
+        ESP_LOGI(TAG, "Profile '%s' loaded with %u outputs",
+                 profile.robot.c_str(), (unsigned)profile.outputs.size());
+
+        for(const ProfileOutput &output : profile.outputs){
+            espp::RtpsParticipant::WriterConfig wcfg = {};
+            wcfg.topic = output.topic;
+            wcfg.type_name = dds_type_name(output.type->ros_name);
+            wcfg.reliability = output.reliability;
+
+            if(participant.add_writer(wcfg) == false) {
+                ESP_LOGE(TAG, "Failed to add writer for %s", output.topic.c_str());
+                vTaskDelete(NULL);
+            }
+        }
+
+        std::vector<TickType_t> next_due(profile.outputs.size(), xTaskGetTickCount());
+
+        for(;;){
+            TickType_t now = xTaskGetTickCount();
+            for(size_t i = 0; i < profile.outputs.size(); i++) {
+                const ProfileOutput &output = profile.outputs[i];
+                if(now >= next_due[i]) {
+                    CdrWriter msg = serialize(*output.type, output.values);
+                    participant.publish(output.topic, msg.bytes());
+                    next_due[i] = now + pdMS_TO_TICKS(1000.0 / output.rate_hz);
+                }
+            }
+
+            if(ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10)) > 0) {
+                break;
+            }
+        }
+
+        for(int n = 0; n < 3; n++) {
+            for(const ProfileOutput &output : profile.outputs) {
+                std::vector<double> zeros(output.type->fields.size(), 0.0);
+                CdrWriter msg = serialize(*output.type, zeros);
+                participant.publish(output.topic, msg.bytes());
+            }
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+
+        for(const ProfileOutput &output : profile.outputs) {
+            participant.remove_writer(output.topic);
+        }
+
+        ESP_LOGI(TAG, "Switching profile, reloading");
     }
 }
 
-//Robot Profiles
+
+
+
+//Robot Profiles/storage
 static esp_err_t storage_init(void){
     esp_vfs_littlefs_conf_t conf = {};
     conf.base_path = "/littlefs";
@@ -317,29 +357,229 @@ static esp_err_t storage_init(void){
     size_t used = 0;
     ESP_RETURN_ON_ERROR(esp_littlefs_info(conf.partition_label, &total, &used), TAG, "LittleFS info failed");
 
+    if(mkdir("/littlefs/profiles", 0775) != 0 && errno != EEXIST) {
+        ESP_LOGE(TAG, "Could not create /littlefs/profiles");
+        return ESP_FAIL;
+    }
+
     ESP_LOGI(TAG, "LittleFS: %u KB used of %u KB", (unsigned)(used / 1024), (unsigned)(total / 1024));
     return ESP_OK;
 }
 
 static std::string load_profile_text(void){
-    FILE *f = fopen("/littlefs/profile.json", "r");
-    if (f != NULL){
-        char buf[256];
-        std::string text; 
+    std::string name;
+    std::string text;
 
-        size_t n;
-        while((n = fread(buf,1, sizeof(buf), f)) > 0){
-            text.append(buf, n);
-        }
-        
-        ESP_LOGI(TAG, "Loaded profile from /littlefs/profile.json (%u bytes)", (unsigned)text.size());
-        fclose(f);
+    if(!read_active_name(name)){
+        ESP_LOGW(TAG, "No active profile set, using built-in turtlesim");
+        return std::string(turtle_json_start, turtle_json_end - turtle_json_start - 1);
+    }
+
+    if(read_profile_text(name, text)){
+        ESP_LOGI(TAG, "Using active profile '%s' (%u bytes)", name.c_str(), (unsigned)text.size());
         return text;
     }
-    ESP_LOGI(TAG, "Using built-in turtlesim profile");
-    return std::string(turtle_json_start, turtle_json_end - turtle_json_start - 1);
 
+
+    ESP_LOGW(TAG, "Active profile '%s' not found, using built-in turtlesim", name.c_str());
+    return std::string(turtle_json_start, turtle_json_end - turtle_json_start - 1);
 }
+
+static bool save_file_atomic(const std::string &path, const std::string &text){
+    std::string tmp = path + ".tmp";
+
+    FILE *f = fopen(tmp.c_str(), "w");
+    if(f == NULL){
+        ESP_LOGE(TAG, "Could not open %s", tmp.c_str());
+        return false;
+    }
+
+    size_t res = fwrite(text.data(), 1, text.size(), f);
+    if(res != text.size()){
+        ESP_LOGE(TAG, "Could not write %s", tmp.c_str());
+        fclose(f);
+        remove(tmp.c_str());
+        return false;
+    }
+
+    if(fclose(f) != 0){
+        ESP_LOGE(TAG, "Could not close %s", tmp.c_str());
+        remove(tmp.c_str());
+        return false;
+    }
+
+    if(rename(tmp.c_str(), path.c_str()) != 0){
+        ESP_LOGE(TAG, "Could not rename %s to %s", tmp.c_str(), path.c_str());
+        remove(tmp.c_str());
+        return false;
+    }
+
+    ESP_LOGI(TAG, "Saved %s (%u bytes)", path.c_str(), (unsigned)text.size());
+    return true;
+}
+
+static bool read_file(const std::string &path, std::string &out){
+    FILE *f = fopen(path.c_str(), "r");
+    if(f == NULL){
+        return false;
+    }
+
+    out.clear();
+    char buf[256];
+    size_t n;
+    while((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        out.append(buf, n);
+    }
+
+    fclose(f);
+    return true;
+}
+
+static bool read_active_name(std::string &name){
+    return read_file("/littlefs/active", name);
+}
+
+static bool write_active_name(const std::string &name){
+    return save_file_atomic("/littlefs/active", name);
+}
+
+static esp_err_t activate_profile(const std::string &name){
+    std::string text;
+    if(!read_profile_text(name, text)) {
+        ESP_LOGE(TAG, "Profile %s does not exist", name.c_str());
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    Profile profile;
+    if(!parse_profile(text, profile)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if(!write_active_name(name)){
+        return ESP_FAIL;
+    }
+
+    if(s_rtps_task != NULL) {
+        xTaskNotifyGive(s_rtps_task);
+    }
+
+    ESP_LOGI(TAG, "Activated profile %s", name.c_str());
+    return ESP_OK;
+}
+
+static bool read_profile_text(const std::string &name, std::string &text){
+    std::string path = "/littlefs/profiles/" + name + ".json";
+    if(read_file(path, text)){
+        return true;
+    }
+
+    //eventually a lookup table for built in profiles
+    if(name == "turtlesim"){
+        text = std::string(turtle_json_start, turtle_json_end - turtle_json_start - 1);
+        return true;
+    }
+    return false;
+}
+
+
+
+
+
+
+
+//http for robot profiles
+static esp_err_t profile_post_handler(httpd_req_t *req){
+    ESP_LOGI(TAG, "POST /profile, %u bytes", (unsigned)req->content_len);
+
+    std::string body;
+    if(!read_request_body(req, body, 16 * 1024)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "could not read body");
+        return ESP_OK;
+    }
+
+    
+    Profile profile;
+    if(!parse_profile(body, profile)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid profile, see dongle log");
+        return ESP_OK;
+    }
+  
+    std::string path = "/littlefs/profiles/" + profile.robot + ".json";
+    if(!save_file_atomic(path, body)) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "could not save profile");
+        return ESP_OK;
+    }
+
+    char query[64];
+    char val[8];
+
+    std::string reply = "saved as " + profile.robot + "\n";
+    
+    if(httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+       httpd_query_key_value(query, "activate", val, sizeof(val)) == ESP_OK &&
+       strcmp(val, "1") == 0) {
+
+        if(activate_profile(profile.robot) != ESP_OK) {
+            reply = "saved as " + profile.robot + ", active\n";
+        }
+    }
+    httpd_resp_sendstr(req, reply.c_str());
+    return ESP_OK;
+}
+
+
+static esp_err_t http_server_init(void){
+    httpd_config_t conf = HTTPD_DEFAULT_CONFIG();
+    httpd_handle_t server = NULL;
+
+    ESP_RETURN_ON_ERROR(httpd_start(&server, &conf), TAG, "HTTP server failed to start");
+
+    httpd_uri_t endp = {};
+    endp.uri = "/profile";
+    endp.method = HTTP_POST;
+    endp.handler = profile_post_handler;
+
+    ESP_RETURN_ON_ERROR(httpd_register_uri_handler(server, &endp),TAG, "Could not properly register post endpoint");
+
+    return ESP_OK;
+}
+
+
+static bool read_request_body(httpd_req_t * req, std::string &out, size_t max_len){
+    if(req->content_len <= 0){
+        ESP_LOGE(TAG, "Body is %u bytes, must be greater than 0", req->content_len);
+        return false;
+    }
+    else if(req->content_len > max_len){
+        ESP_LOGE(TAG, "Body is %u bytes, max is %u", req->content_len, max_len);
+        return false;
+    }
+
+    out.clear();
+    out.reserve(req->content_len);
+
+    while(out.size() < req->content_len){
+        char buf[256];
+        int n = httpd_req_recv(req, buf, sizeof(buf));
+
+        if(n == HTTPD_SOCK_ERR_TIMEOUT){
+            continue;
+        }
+        else if (n <= 0){
+            ESP_LOGE(TAG, "http conntection broke");
+            return false;
+        }
+
+        out.append(buf, n);
+
+    }
+
+    return true;
+}
+
+
+
+
 //Main
 extern "C" void app_main(void) {
     ESP_LOGI(TAG, "Dongle starting");
@@ -357,7 +597,8 @@ extern "C" void app_main(void) {
     ESP_LOGI(TAG, "Dongle MAC: " MACSTR, MAC2STR(mac));
     ESP_ERROR_CHECK(espnow_init());
     ESP_ERROR_CHECK(tiny_setup());
-    ESP_ERROR_CHECK(usb_netif_init()); 
+    ESP_ERROR_CHECK(usb_netif_init());
+    ESP_ERROR_CHECK(http_server_init()); 
     ESP_ERROR_CHECK(rtps_init());
     
 }

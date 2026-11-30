@@ -1,6 +1,7 @@
 #include "profile.h"
 #include "cJSON.h"
 #include "esp_log.h"
+#include <cctype>
 static const char *TAG = "profile";
 
 
@@ -91,11 +92,25 @@ static bool parse_output(const cJSON *json, ProfileOutput &out){
 
 
 static bool parse_root(const cJSON *root, Profile &out){
-    const cJSON *robot = cJSON_GetObjectItemCaseSensitive(root, "robot");
+    cJSON *robot = cJSON_GetObjectItemCaseSensitive(root, "robot");
     if(!cJSON_IsString(robot)) {
         ESP_LOGE(TAG, "\"robot\" must be a string");
         return false;
     }
+
+    //validating to use robotname as filename
+    std::string name = robot->valuestring;
+    if(name.empty() || name.size() > 32) {
+        ESP_LOGE(TAG, "robot name '%s' must be 1 to 32 characters", name.c_str());
+        return false;
+    }
+    for(char c : name) {
+        if(!isalnum((unsigned char)c) && c != '_' && c != '-') {
+            ESP_LOGE(TAG, "robot name '%s' may only contain letters, digits, '_' and '-'", name.c_str());
+            return false;
+        }
+    }
+    out.robot = name;
     out.robot = robot->valuestring;
 
     const cJSON *domain_id = cJSON_GetObjectItemCaseSensitive(root, "domain_id");
@@ -109,7 +124,7 @@ static bool parse_root(const cJSON *root, Profile &out){
     }
     out.domain_id = domain_id->valueint;
     
-    
+
     cJSON *outputs = cJSON_GetObjectItemCaseSensitive(root, "outputs");
     if(!cJSON_IsArray(outputs) || cJSON_GetArraySize(outputs) == 0) {
         ESP_LOGE(TAG, "\"outputs\" must be a non-empty array");

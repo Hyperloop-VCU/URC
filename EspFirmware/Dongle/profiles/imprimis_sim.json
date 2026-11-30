@@ -1,0 +1,16 @@
+{
+  "robot": "imprimis_sim",
+  "domain_id": 0,
+  "outputs": [
+    {
+      "topic": "/diffbot_base_controller/cmd_vel",
+      "type": "geometry_msgs/msg/TwistStamped",
+      "reliability": "reliable",
+      "rate_hz": 20,
+      "fields": {
+        "twist.linear.x":  { "value": 0.5 },
+        "twist.angular.z": { "value": 0.5 }
+      }
+    }
+  ]
+}

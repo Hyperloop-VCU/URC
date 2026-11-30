@@ -1,0 +1,18 @@
+{
+  "robot": "profile_a",
+  "domain_id": 0,
+  "outputs": [
+    {
+      "topic": "/turtle1/cmd_vel",
+      "type": "geometry_msgs/msg/Twist",
+      "reliability": "reliable",
+      "rate_hz": 2,
+      "fields": {
+        "linear.x":  { "value": 0.5 },
+        "angular.z": { "value": 0.25 }
+      }
+    }
+  ]
+}
+
+
