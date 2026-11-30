@@ -1,3 +1,6 @@
 idf_component_register(SRCS "main.cpp"
                             "cdr_writer.cpp"
-                        INCLUDE_DIRS "." "../../common")
+                            "message_schema.cpp"
+                            "profile.cpp"
+                        INCLUDE_DIRS "." "../../common"
+                        EMBED_TXTFILES "../profiles/turtle.json")

@@ -6,5 +6,6 @@ dependencies:
     path: components/rtps
     version: unicast-discovery
     #override_path: "../../../../espp/components/rtps"
-
-  
+  joltwallet/littlefs: "^1.20.0"
+  espressif/cjson: "^1.7.19"
+    

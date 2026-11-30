@@ -17,6 +17,11 @@
 #include <string>
 #include <vector>
 #include "cdr_writer.h"
+#include "message_schema.h"
+#include "esp_littlefs.h"
+#include "esp_check.h"
+#include "cJSON.h"
+#include "profile.h"
 
 static const char *TAG = "dongle";
 static QueueHandle_t s_recv_queue = NULL;
@@ -25,6 +30,11 @@ static esp_netif_t *s_usb_netif = NULL;
 struct StringMsg {
     std::string data;
 };
+
+
+extern const char turtle_json_start[] asm("_binary_turtle_json_start");
+extern const char turtle_json_end[]   asm("_binary_turtle_json_end");
+
 
 static void wifi_init(void);
 static esp_err_t espnow_init(void);
@@ -37,7 +47,8 @@ static void usb_free_rx(void *h, void* buffer);
 static esp_err_t usb_net_transmit(void *h, void *buffer, size_t len);
 static esp_err_t rtps_init(void);
 static void rtps_task(void *arg);
-//static std::vector<uint8_t> build_string_cdr(const std::string &text);
+static esp_err_t storage_init(void);
+static std::string load_profile_text(void);
 
 //ESP NOW SIDE
 static void wifi_init(void)
@@ -245,14 +256,19 @@ static void rtps_task(void *arg){
     char ip_net_str[16];
     snprintf(ip_net_str, sizeof(ip_net_str), IPSTR, IP2STR(&ip_info.netmask));
 
+    std::string profile_text = load_profile_text();
+    Profile profile;
+    if(!parse_profile(profile_text, profile)) {
+        ESP_LOGE(TAG, "Profile rejected");
+        vTaskDelete(NULL);
+    }
+    ESP_LOGI(TAG, "Profile '%s' loaded with %u outputs",
+    profile.robot.c_str(), (unsigned)profile.outputs.size());
+
     espp::RtpsParticipant::Config cfg = {};
     cfg.interface_address = ip_str;
     cfg.interface_netmask = ip_net_str;
 
-    espp::RtpsParticipant::WriterConfig pub_cfg = {};
-    pub_cfg.topic = "rt/dongle/hello";
-    pub_cfg.type_name = "std_msgs::msg::dds_::String_";
-    
     espp::RtpsParticipant participant(cfg);
 
     if(participant.start() == false){
@@ -260,50 +276,70 @@ static void rtps_task(void *arg){
         vTaskDelete(NULL);
     }
 
-    if(participant.add_writer(pub_cfg) == false){
-        ESP_LOGE(TAG, "Failed to add Writer");
-        vTaskDelete(NULL);
+    for(const ProfileOutput &output : profile.outputs){
+        espp::RtpsParticipant::WriterConfig wcfg = {};
+        wcfg.topic = output.topic;
+        wcfg.type_name = dds_type_name(output.type->ros_name);
+        wcfg.reliability = output.reliability;
+    
+
+        if(participant.add_writer(wcfg) == false) {
+            ESP_LOGE(TAG, "Failed to add writer for %s", output.topic.c_str());
+            vTaskDelete(NULL);
+        }
     }
 
-    std::string text = "67 Skibidi Toilet Fortnite Pirate token";
-
+    std::vector<TickType_t> next_due(profile.outputs.size(), xTaskGetTickCount());
     for(;;){
-
-        CdrWriter writer;
-        writer.write_string(text);
-        
-        participant.publish("rt/dongle/hello",writer.bytes());
-        vTaskDelay(pdMS_TO_TICKS(500));
+        TickType_t now = xTaskGetTickCount();
+        for(size_t i = 0; i < profile.outputs.size(); i++) {
+            const ProfileOutput &output = profile.outputs[i];
+            if(now >= next_due[i]) {
+                CdrWriter msg = serialize(*output.type, output.values);
+                participant.publish(output.topic, msg.bytes());
+                next_due[i] = now + pdMS_TO_TICKS(1000.0 / output.rate_hz);
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
 
-/*
-static std::vector<uint8_t> build_string_cdr(const std::string &text){
-    std::vector<uint8_t> bytes;
-    //Little endian formatting
-    bytes.push_back(0x00);
-    bytes.push_back(0x01);
-    bytes.push_back(0x00);
-    bytes.push_back(0x00);
+//Robot Profiles
+static esp_err_t storage_init(void){
+    esp_vfs_littlefs_conf_t conf = {};
+    conf.base_path = "/littlefs";
+    conf.partition_label = "storage";
+    conf.format_if_mount_failed = 1; 
 
-    //Length
-    uint32_t len = text.size() + 1;
-    bytes.push_back(len & 0xFF);
-    bytes.push_back((len >> 8) & 0xFF);
-    bytes.push_back((len >> 16) & 0xFF);
-    bytes.push_back((len >> 24) & 0xFF);
+    ESP_RETURN_ON_ERROR(esp_vfs_littlefs_register(&conf), TAG, "LittleFS mount failed");
+    
+    size_t total = 0;
+    size_t used = 0;
+    ESP_RETURN_ON_ERROR(esp_littlefs_info(conf.partition_label, &total, &used), TAG, "LittleFS info failed");
 
-
-    //content
-    bytes.insert(bytes.end(), text.begin(), text.end());
-    bytes.push_back(0x00); //Null terminator
-
-    return bytes;
+    ESP_LOGI(TAG, "LittleFS: %u KB used of %u KB", (unsigned)(used / 1024), (unsigned)(total / 1024));
+    return ESP_OK;
 }
 
-*/
+static std::string load_profile_text(void){
+    FILE *f = fopen("/littlefs/profile.json", "r");
+    if (f != NULL){
+        char buf[256];
+        std::string text; 
 
+        size_t n;
+        while((n = fread(buf,1, sizeof(buf), f)) > 0){
+            text.append(buf, n);
+        }
+        
+        ESP_LOGI(TAG, "Loaded profile from /littlefs/profile.json (%u bytes)", (unsigned)text.size());
+        fclose(f);
+        return text;
+    }
+    ESP_LOGI(TAG, "Using built-in turtlesim profile");
+    return std::string(turtle_json_start, turtle_json_end - turtle_json_start - 1);
 
+}
 //Main
 extern "C" void app_main(void) {
     ESP_LOGI(TAG, "Dongle starting");
@@ -314,6 +350,7 @@ extern "C" void app_main(void) {
     }
 
     ESP_ERROR_CHECK( ret );
+    ESP_ERROR_CHECK(storage_init());
     uint8_t mac[6];
     wifi_init();
     ESP_ERROR_CHECK(esp_wifi_get_mac(WIFI_IF_STA,mac));
@@ -322,4 +359,5 @@ extern "C" void app_main(void) {
     ESP_ERROR_CHECK(tiny_setup());
     ESP_ERROR_CHECK(usb_netif_init()); 
     ESP_ERROR_CHECK(rtps_init());
+    
 }
