@@ -3967,7 +3967,7 @@ CONFIG_RTPS_DOMAIN_ID=0
 # default:
 # CONFIG_RTPS_ENABLE_FRAGMENTATION is not set
 # default:
-CONFIG_RTPS_ENABLE_RPC=y
+# CONFIG_RTPS_ENABLE_RPC is not set
 # end of RTPS
 
 #

@@ -81,7 +81,7 @@ CdrWriter serialize(const MessageDef &def, const std::vector<double> &values){
             case FieldType::UInt8:   writer.write<uint8_t>(values[i]);      break;
             case FieldType::Bool:    writer.write<bool>(values[i] != 0.0);  break;
             case FieldType::String:
-                writer.write_string("");   // string values not supported yet: always empty
+                writer.write_string("");
                 break;
         }
     }

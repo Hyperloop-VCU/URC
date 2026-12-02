@@ -58,7 +58,7 @@ static bool read_active_name(std::string &name);
 static bool write_active_name(const std::string &name);
 static esp_err_t activate_profile(const std::string &name);
 static bool read_profile_text(const std::string &name, std::string &text);
-
+static std::vector<std::string> list_profiles();
 
 //ESP NOW SIDE
 static void wifi_init(void)
@@ -140,7 +140,6 @@ static void espnow_recv_task(void *arg){
     }
 }
 
-
 static void espnow_recv_cb(const esp_now_recv_info_t *recv_info, const uint8_t *data, int len)
 {
     espnow_recv_event_t evt;
@@ -165,6 +164,12 @@ static void espnow_recv_cb(const esp_now_recv_info_t *recv_info, const uint8_t *
 }
 
 
+
+
+
+
+
+
 //TINY USB
 static esp_err_t tiny_setup(void){
     tinyusb_net_config_t net_cfg = {};
@@ -180,7 +185,6 @@ static esp_err_t tiny_setup(void){
     return ESP_OK;
 }
 
-
 static esp_err_t usb_net_recv_cb(void *buffer, uint16_t len, void *ctx){
 
     if (s_usb_netif == NULL) {
@@ -195,6 +199,17 @@ static esp_err_t usb_net_recv_cb(void *buffer, uint16_t len, void *ctx){
 
     return esp_netif_receive(s_usb_netif, copy, len, NULL);
 }
+
+
+
+
+
+
+
+
+
+
+
 
 //DHCP
 
@@ -247,6 +262,14 @@ static void usb_free_rx(void *h, void* buffer){
 }
 
 
+
+
+
+
+
+
+
+
 //RTPS
 
 static esp_err_t rtps_init(void){
@@ -277,7 +300,7 @@ static void rtps_task(void *arg){
         vTaskDelete(NULL);
     }
 
-    //outer task loop: one pass per active profile
+    //outer task loop
     for(;;){
         std::string profile_text = load_profile_text();
         Profile profile;
@@ -340,6 +363,13 @@ static void rtps_task(void *arg){
         ESP_LOGI(TAG, "Switching profile, reloading");
     }
 }
+
+
+
+
+
+
+
 
 
 
@@ -519,14 +549,45 @@ static esp_err_t profile_post_handler(httpd_req_t *req){
        httpd_query_key_value(query, "activate", val, sizeof(val)) == ESP_OK &&
        strcmp(val, "1") == 0) {
 
-        if(activate_profile(profile.robot) != ESP_OK) {
+        if(activate_profile(profile.robot) == ESP_OK) {
             reply = "saved as " + profile.robot + ", active\n";
+        }
+        else{
+            reply = "saved as " + profile.robot + ", but could not activate\n";
+
         }
     }
     httpd_resp_sendstr(req, reply.c_str());
     return ESP_OK;
 }
 
+static esp_err_t active_post_handler(httpd_req_t *req){
+    char query[64];
+    char name[33];
+
+    if(httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+       httpd_query_key_value(query, "name", name, sizeof(name)) != ESP_OK){
+        
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Robot name is either invalid or does not exist");
+        return ESP_OK;
+    }
+    esp_err_t err = activate_profile(name);
+    if(err == ESP_ERR_NOT_FOUND){
+        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Robot name is either invalid or does not exist");
+        return ESP_OK;
+    }
+    else if( err != ESP_OK){
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not activate profile check dongle log");
+        return ESP_OK;
+    }
+    
+    std::string reply = std::string("Activated: ") + name + "\n";
+    httpd_resp_sendstr(req, reply.c_str());
+
+    return ESP_OK;
+
+
+}
 
 static esp_err_t http_server_init(void){
     httpd_config_t conf = HTTPD_DEFAULT_CONFIG();
@@ -539,11 +600,16 @@ static esp_err_t http_server_init(void){
     endp.method = HTTP_POST;
     endp.handler = profile_post_handler;
 
-    ESP_RETURN_ON_ERROR(httpd_register_uri_handler(server, &endp),TAG, "Could not properly register post endpoint");
+
+    httpd_uri_t activeEndp = {};
+    activeEndp.uri = "/active";
+    activeEndp.method = HTTP_POST;
+    activeEndp.handler = active_post_handler;
+    ESP_RETURN_ON_ERROR(httpd_register_uri_handler(server, &endp),TAG, "Could not properly register post endpoint for /profile");
+    ESP_RETURN_ON_ERROR(httpd_register_uri_handler(server, &activeEndp),TAG, "Could not properly register post endpoint for /active");
 
     return ESP_OK;
 }
-
 
 static bool read_request_body(httpd_req_t * req, std::string &out, size_t max_len){
     if(req->content_len <= 0){
@@ -576,6 +642,7 @@ static bool read_request_body(httpd_req_t * req, std::string &out, size_t max_le
 
     return true;
 }
+
 
 
 

@@ -62,7 +62,7 @@ dependencies:
       type: service
     version: 1.4.9
   espp/rtps:
-    component_hash: 482d681fbfe0d9c5c253313a0ffe53e5a8fbebe33ddcd365019007e3e90c47ec
+    component_hash: 70eaa420a4dcaa27aecb59a1b9da942e3b22d0b01d5910b16ec6b08c7ce20d63
     dependencies:
     - name: idf
       version: '>=5.0'
@@ -82,7 +82,7 @@ dependencies:
       git: https://github.com/Ayaan496/espp.git
       path: components/rtps
       type: git
-    version: fb2dda201148f8cdddd43edbd9e92ebd86adc82c
+    version: 91f647fbfd5cdb38edc8936acb511b0a2bcea6ae
   espp/socket:
     component_hash: df3f1414bb7c43f3b72ebabb73a91286ac41fe49c767ff5780259dcf733f2741
     dependencies:
