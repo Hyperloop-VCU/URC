@@ -10,7 +10,7 @@
 
 Adafruit_BNO055 bno = Adafruit_BNO055(55, 0x29); //upperarm
 Adafruit_BNO055 bno2 = Adafruit_BNO055(55, 0x28); //forearm
-uint8_t receiverMac[6] = {}; //Dongle  MacAdress
+uint8_t receiverMac[6] = {0xDC, 0xB4, 0xD9, 0x0B, 0x4B, 0x54}; //Dongle  MacAdress
 esp_now_peer_info_t slave;
 unsigned long lastSend = 0;
 const unsigned long refreshRate = 15; //in ms, bno055 hz is 100Hz/10ms, however that will draw more power

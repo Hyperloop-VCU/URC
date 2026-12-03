@@ -26,12 +26,21 @@
 #include "esp_http_server.h"
 #include <errno.h>
 #include <sys/stat.h>
+#include <atomic>
 
 static const char *TAG = "dongle";
 static QueueHandle_t s_recv_queue = NULL;
 static esp_netif_t *s_usb_netif = NULL;
 static TaskHandle_t s_rtps_task = NULL;
 static ProfileManager s_profiles;
+static std::atomic<uint32_t> s_espnow_queue_drops{0};
+
+struct LinkStats {
+    uint32_t received;
+    uint32_t lost;
+    uint16_t last_seq;
+    bool seen;
+};
 
 
 //functions/tasks
@@ -39,6 +48,8 @@ static void wifi_init(void);
 static esp_err_t espnow_init(void);
 static void espnow_recv_task(void *arg);
 static void espnow_recv_cb(const esp_now_recv_info_t *recv_info, const uint8_t *data, int len);
+static void count_packet(LinkStats &stats, uint16_t seq);
+static void report_links(LinkStats &hand, LinkStats &arm, const HandMsg &last_hand, const ArmMsg &last_arm);
 static esp_err_t tiny_setup(void);
 static esp_err_t usb_net_recv_cb(void *buffer, uint16_t len, void *ctx);
 static esp_err_t usb_netif_init(void);
@@ -83,11 +94,19 @@ static esp_err_t espnow_init(void)
 
 static void espnow_recv_task(void *arg){
     espnow_recv_event_t evt;
+    LinkStats hand = {};
+    LinkStats arm = {};
+    HandMsg last_hand = {};
+    ArmMsg last_arm = {};
+    TickType_t next_report = xTaskGetTickCount() + pdMS_TO_TICKS(1000);
+
     for (;;){
-        if(xQueueReceive(s_recv_queue, &evt, portMAX_DELAY) == pdTRUE){
-            ESP_LOGI(TAG, "from " MACSTR " len %d", MAC2STR(evt.mac_addr),evt.data_len);
+        if(xTaskGetTickCount() >= next_report){
+            next_report += pdMS_TO_TICKS(1000);
+            report_links(hand, arm, last_hand, last_arm);
+        }
 
-
+        if(xQueueReceive(s_recv_queue, &evt, pdMS_TO_TICKS(100)) == pdTRUE){
             if (evt.data_len < (int)sizeof(MsgHeader)) {
                 ESP_LOGW(TAG, "packet too short: %d bytes", evt.data_len);
                 continue;
@@ -103,12 +122,8 @@ static void espnow_recv_task(void *arg){
                                  evt.data_len, (int)sizeof(ArmMsg));
                         break;
                     }
-                    ArmMsg msg;
-                    memcpy(&msg, evt.data, sizeof(msg));
-                    ESP_LOGI(TAG, "ARM  seq %u  upper r/p/y %.2f %.2f %.2f  fore r/p/y %.2f %.2f %.2f",
-                             msg.header.seq,
-                             msg.upperArm.roll, msg.upperArm.pitch, msg.upperArm.yaw,
-                             msg.foreArm.roll,  msg.foreArm.pitch,  msg.foreArm.yaw);
+                    memcpy(&last_arm, evt.data, sizeof(last_arm));
+                    count_packet(arm, last_arm.header.seq);
                     break;
                 }
 
@@ -118,11 +133,8 @@ static void espnow_recv_task(void *arg){
                                  evt.data_len, (int)sizeof(HandMsg));
                         break;
                     }
-                    HandMsg msg;
-                    memcpy(&msg, evt.data, sizeof(msg));
-                    ESP_LOGI(TAG, "HAND seq %u  r/p/y %.2f %.2f %.2f",
-                             msg.header.seq,
-                             msg.imu.roll, msg.imu.pitch, msg.imu.yaw);
+                    memcpy(&last_hand, evt.data, sizeof(last_hand));
+                    count_packet(hand, last_hand.header.seq);
                     break;
                 }
 
@@ -153,9 +165,45 @@ static void espnow_recv_cb(const esp_now_recv_info_t *recv_info, const uint8_t *
     memcpy(evt.data, data, len);
 
     if (xQueueSend(s_recv_queue, &evt, 0) != pdTRUE){
-
+        s_espnow_queue_drops++;
     }
-    
+
+}
+
+static void count_packet(LinkStats &stats, uint16_t seq){
+    if(stats.seen){
+        uint16_t gap = seq - stats.last_seq - 1;
+        if(gap < 1000){
+            stats.lost += gap;
+        }
+    }
+    stats.last_seq = seq;
+    stats.seen = true;
+    stats.received++;
+}
+
+static void report_links(LinkStats &hand, LinkStats &arm, const HandMsg &last_hand, const ArmMsg &last_arm){
+    if(hand.seen){
+        ESP_LOGI(TAG, "HAND %lu/s  lost %lu  r/p/y %.2f %.2f %.2f",
+                 (unsigned long)hand.received, (unsigned long)hand.lost,
+                 last_hand.imu.roll, last_hand.imu.pitch, last_hand.imu.yaw);
+    }
+    if(arm.seen){
+        ESP_LOGI(TAG, "ARM  %lu/s  lost %lu  upper r/p/y %.2f %.2f %.2f  fore r/p/y %.2f %.2f %.2f",
+                 (unsigned long)arm.received, (unsigned long)arm.lost,
+                 last_arm.upperArm.roll, last_arm.upperArm.pitch, last_arm.upperArm.yaw,
+                 last_arm.foreArm.roll,  last_arm.foreArm.pitch,  last_arm.foreArm.yaw);
+    }
+
+    uint32_t drops = s_espnow_queue_drops.exchange(0);
+    if(drops > 0){
+        ESP_LOGW(TAG, "ESP-NOW queue full, dongle dropped %lu packets", (unsigned long)drops);
+    }
+
+    hand.received = 0;
+    hand.lost = 0;
+    arm.received = 0;
+    arm.lost = 0;
 }
 
 
@@ -194,12 +242,6 @@ static esp_err_t usb_net_recv_cb(void *buffer, uint16_t len, void *ctx){
 
     return esp_netif_receive(s_usb_netif, copy, len, NULL);
 }
-
-
-
-
-
-
 
 
 
@@ -250,7 +292,7 @@ static esp_err_t usb_net_transmit(void *h, void *buffer, size_t len){
     return tinyusb_net_send_sync(buffer, len, NULL, pdMS_TO_TICKS(100)); 
 }
 
-static void usb_free_rx(void *h, void* buffer){
+static  void usb_free_rx(void *h, void* buffer){
     free(buffer);
 }
 

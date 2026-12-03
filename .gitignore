@@ -17,3 +17,6 @@ log/
 
 # VS Code apt signing key (from installing VS Code, not part of the project)
 packages.microsoft.gpg
+
+# menuconfig backups of the previous sdkconfig
+sdkconfig*.old
